@@ -1,0 +1,73 @@
+# ==============================
+# Step Template: Release Version Validator
+# ==============================
+# Purpose: Ensure only official release versions (X.Y.Z) are deployed
+# Blocks deployment if feature/beta/rc builds are detected
+# Provides output variable: Validation.Status = Passed/Failed
+# ==============================
+
+param(
+    [string]$SkipValidation = "#{SkipValidation}",      # Default: false
+    [string]$ReleasePattern = "#{ReleasePattern}"       # Default: X.Y.Z
+)
+
+Write-Host "🔍 Starting Release Validation..."
+Write-Host "Allowed Version Pattern: $ReleasePattern"
+Write-Host "SkipValidation Flag: $SkipValidation"
+Write-Host "----------------------------------------`n"
+
+# Default output variable
+Set-OctopusVariable -name "Validation.Status" -value "Failed"
+
+if ($SkipValidation -eq "true") {
+    Write-Warning "⚠️ Validation skipped due to SkipValidation=true"
+    Set-OctopusVariable -name "Validation.Status" -value "Skipped"
+    Exit 0
+}
+
+$invalidPackages = @()
+$allPackages = @()
+
+try {
+    # Collect all Octopus package version variables
+    $packageVariables = Get-Variable | Where-Object { $_.Name -like "Octopus.Action.Package.PackageVersion*" }
+
+    if ($packageVariables.Count -eq 0) {
+        Write-Warning "⚠️ No package versions were found. Check your project configuration."
+        Exit 1
+    }
+
+    foreach ($pkg in $packageVariables) {
+        $packageVersion = $pkg.Value
+        $packageName = $pkg.Name -replace 'Octopus\.Action\.Package\.PackageVersion\[?', '' -replace '\]?',''
+
+        $allPackages += [PSCustomObject]@{
+            Package = $packageName
+            Version = $packageVersion
+            Status  = $(if ($packageVersion -match $ReleasePattern) { "✅ OK" } else { "❌ INVALID" })
+        }
+
+        if ($packageVersion -notmatch $ReleasePattern) {
+            $invalidPackages += "$packageName ($packageVersion)"
+        }
+    }
+
+    # Print results in a clean table
+    Write-Host "📦 Package Version Summary:"
+    $allPackages | Format-Table -AutoSize | Out-String | Write-Host
+
+    if ($invalidPackages.Count -gt 0) {
+        Write-Error "🚫 Deployment blocked. Non-release packages detected:`n$($invalidPackages -join ', ')"
+        Set-OctopusVariable -name "Validation.Status" -value "Failed"
+        Exit 1
+    }
+
+    Write-Host "✅ All package versions are valid releases. Proceeding..."
+    Set-OctopusVariable -name "Validation.Status" -value "Passed"
+    Exit 0
+}
+catch {
+    Write-Error "🔥 An unexpected error occurred during validation: $_"
+    Set-OctopusVariable -name "Validation.Status" -value "Error"
+    Exit 1
+}
